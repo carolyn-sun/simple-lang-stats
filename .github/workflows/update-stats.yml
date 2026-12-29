@@ -45,6 +45,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes to commit"
           else
-            git commit -m "🤖 Update language statistics"
+            git commit -m "chore(stats): update language statistics"
             git push
           fi

@@ -55,7 +55,7 @@ jobs:
           git config --local user.name "GitHub Action"
           git add -A dist/
           if ! git diff --staged --quiet; then
-            git commit -m "Build: Update compiled files [skip ci]"
+            git commit -m "build: update compiled files [skip ci]"
             git push
           else
             echo "No changes to commit"

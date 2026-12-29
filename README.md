@@ -79,6 +79,6 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           git add README.md
-          git diff --staged --quiet || git commit -m "Update language statistics"
+          git diff --staged --quiet || git commit -m "chore(stats): update language statistics"
           git push
 ```
