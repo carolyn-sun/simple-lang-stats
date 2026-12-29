@@ -16,6 +16,18 @@ inputs:
     description: 'Path to README file to update'
     required: false
     default: 'README.md'
+  include-private:
+    description: 'Whether to include private repositories in statistics'
+    required: false
+    default: 'false'
+
+outputs:
+  stats-html:
+    description: 'Generated markdown language statistics block'
+  languages-count:
+    description: 'Total number of languages found'
+  repositories-count:
+    description: 'Total number of non-forked repositories analyzed'
 
 runs:
   using: 'node20'

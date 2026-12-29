@@ -51,7 +51,7 @@ name: Update language stats
 on:
   push:
   schedule:
-    - cron: "0 */48 * * *" # Run every 48 hours
+    - cron: "0 0 1 * *" # Run once a month
   workflow_dispatch: # Allow manual trigger
 
 jobs:
@@ -62,7 +62,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 

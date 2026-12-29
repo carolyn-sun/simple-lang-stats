@@ -25652,74 +25652,69 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.calculateLanguagePercentages = calculateLanguagePercentages;
 exports.fetchTopLanguages = fetchTopLanguages;
 /**
- * Calculate precise percentages ensuring they sum close to 100%
- * Based on GitHub's algorithm for language statistics
+ * Calculate percentages rounded to 2 decimal places using the Largest Remainder
+ * Method (Hamilton method) so that non-zero entries sum to exactly 100%.
  */
 function calculateLanguagePercentages(languageStats, totalSize) {
-    const entries = Object.entries(languageStats).sort(([, a], [, b]) => b.size - a.size);
-    // Calculate raw percentages with higher precision
-    const rawPercentages = entries.map(([language, data]) => ({
-        language,
-        size: data.size,
-        percentage: (data.size / totalSize) * 100
-    }));
-    // Use ceiling instead of rounding to ensure small percentages are not zero
-    const roundedData = rawPercentages.map(item => {
-        // Calculate ceiling to 2 decimal places: Math.ceil(percentage * 100) / 100
-        const ceilingValue = Math.ceil(item.percentage * 100) / 100;
+    if (totalSize <= 0) {
+        return [];
+    }
+    const entries = Object.entries(languageStats)
+        .filter(([, data]) => data.size > 0)
+        .sort(([, a], [, b]) => b.size - a.size);
+    if (entries.length === 0) {
+        return [];
+    }
+    // Work in basis points (1% = 100 bp, 100% = 10000 bp) to avoid floating-point drift
+    const items = entries.map(([language, data], index) => {
+        const exactBp = (data.size / totalSize) * 10000;
+        const floorBp = Math.floor(exactBp);
         return {
-            ...item,
-            rounded: parseFloat(ceilingValue.toFixed(2)),
-            remainder: item.percentage - parseFloat(item.percentage.toFixed(2))
+            index,
+            language,
+            size: data.size,
+            bp: floorBp,
+            remainder: exactBp - floorBp,
         };
     });
-    // Calculate the difference between 100% and sum of ceiling percentages
-    const sumRounded = roundedData.reduce((sum, item) => sum + item.rounded, 0);
-    const difference = parseFloat((100 - sumRounded).toFixed(2));
-    // When using ceiling, sum will likely exceed 100%, so we need to adjust downward
-    // while preserving the minimum 0.01% for very small languages
-    if (Math.abs(difference) > 0.005) {
-        // Sort by actual percentage (descending) to adjust largest languages first
-        const sortedBySize = [...roundedData].sort((a, b) => {
-            return b.percentage - a.percentage;
-        });
-        let remainingDifference = difference;
-        const increment = 0.01;
-        // If sum exceeds 100% (difference < 0), reduce from largest languages
-        // If sum is less than 100% (difference > 0), add to largest languages
-        for (const item of sortedBySize) {
-            if (Math.abs(remainingDifference) < 0.005)
-                break;
-            if (remainingDifference > 0) {
-                // Sum is less than 100%, add to this language
-                item.rounded = parseFloat((item.rounded + increment).toFixed(2));
-                remainingDifference = parseFloat((remainingDifference - increment).toFixed(2));
-            }
-            else if (remainingDifference < 0 && item.rounded > increment) {
-                // Sum exceeds 100%, reduce this language (but keep minimum 0.01%)
-                item.rounded = parseFloat((item.rounded - increment).toFixed(2));
-                remainingDifference = parseFloat((remainingDifference + increment).toFixed(2));
-            }
+    const sumFloorBp = items.reduce((sum, item) => sum + item.bp, 0);
+    const remainingBp = 10000 - sumFloorBp;
+    if (remainingBp > 0) {
+        const byRemainder = [...items].sort((a, b) => b.remainder - a.remainder || b.size - a.size);
+        for (let i = 0; i < remainingBp && i < byRemainder.length; i++) {
+            byRemainder[i].bp += 1;
         }
     }
-    return roundedData
-        .filter(item => item.rounded > 0) // Filter out entries with 0% percentage
-        .map(item => ({
+    return items
+        .filter((item) => item.bp > 0)
+        .map((item) => ({
         language: item.language,
         size: item.size,
-        percentage: item.rounded
+        percentage: item.bp / 100,
     }));
 }
 /**
- * Fetch top languages using GitHub's GraphQL API
+ * Fetch top languages using GitHub's GraphQL API with cursor pagination.
  * Algorithm based on github-readme-stats project:
  * ranking_index = (byte_count ^ size_weight) * (repo_count ^ count_weight)
  */
-async function fetchTopLanguages(username, githubToken, excludeRepos = [], sizeWeight = 1, countWeight = 0) {
+async function fetchTopLanguages(username, githubToken, excludeRepos = [], sizeWeight = 1, countWeight = 0, includePrivate = false) {
     const query = `
-    query userInfo($login: String!) {
+    query userInfo($login: String!, $after: String, $privacy: RepositoryPrivacy) {
       user(login: $login) {
-        repositories(ownerAffiliations: OWNER, isFork: false, first: 100) {
+        login
+        name
+        repositories(
+          ownerAffiliations: OWNER
+          isFork: false
+          privacy: $privacy
+          first: 100
+          after: $after
+        ) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
           nodes {
             name
             languages(first: 10, orderBy: {field: SIZE, direction: DESC}) {
@@ -25736,94 +25731,106 @@ async function fetchTopLanguages(username, githubToken, excludeRepos = [], sizeW
       }
     }
   `;
-    const variables = { login: username };
     const headers = {
         'Content-Type': 'application/json',
-        'User-Agent': 'simple-lang-stats-action'
+        'User-Agent': 'simple-lang-stats-action',
     };
     if (githubToken) {
         headers['Authorization'] = `token ${githubToken}`;
     }
-    const response = await fetch('https://api.github.com/graphql', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ query, variables })
-    });
-    if (!response.ok) {
-        if (response.status === 403) {
-            throw new Error(`GitHub API rate limit exceeded. Please try again later or provide a GitHub token for higher rate limits.`);
+    const allRepoNodes = [];
+    let userInfo = null;
+    let after = null;
+    let hasNextPage = true;
+    while (hasNextPage) {
+        const variables = {
+            login: username,
+            after,
+        };
+        if (!includePrivate) {
+            variables.privacy = 'PUBLIC';
         }
-        if (response.status === 401) {
-            throw new Error(`GitHub API authentication failed. Please check your GitHub token.`);
+        const response = await fetch('https://api.github.com/graphql', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ query, variables }),
+        });
+        if (!response.ok) {
+            if (response.status === 403) {
+                throw new Error('GitHub API rate limit exceeded. Please try again later or provide a GitHub token for higher rate limits.');
+            }
+            if (response.status === 401) {
+                throw new Error('GitHub API authentication failed. Please check your GitHub token.');
+            }
+            throw new Error(`GitHub GraphQL API error: ${response.status} ${response.statusText}`);
         }
-        throw new Error(`GitHub GraphQL API error: ${response.status} ${response.statusText}`);
+        const result = (await response.json());
+        if (result.errors && result.errors.length > 0) {
+            const firstError = result.errors[0];
+            if (firstError?.type === 'NOT_FOUND') {
+                throw new Error(firstError.message || `GitHub user "${username}" not found`);
+            }
+            throw new Error(firstError?.message || 'GraphQL API error');
+        }
+        const user = result.data?.user;
+        if (!user) {
+            throw new Error(`GitHub user "${username}" not found`);
+        }
+        if (!userInfo) {
+            userInfo = { login: user.login, name: user.name };
+        }
+        const { nodes, pageInfo } = user.repositories;
+        for (const node of nodes) {
+            if (node) {
+                allRepoNodes.push(node);
+            }
+        }
+        hasNextPage = pageInfo.hasNextPage;
+        after = pageInfo.endCursor;
     }
-    const result = await response.json();
-    if (result.errors && result.errors.length > 0) {
-        const firstError = result.errors[0];
-        if (firstError && firstError.type === "NOT_FOUND") {
-            throw new Error(firstError.message || "Could not fetch user.");
-        }
-        throw new Error((firstError && firstError.message) || "GraphQL API error");
-    }
-    let repoNodes = result.data.user.repositories.nodes;
-    // Create a map for quick lookup of repositories to exclude
-    const repoToHide = {};
-    excludeRepos.forEach((repoName) => {
-        repoToHide[repoName] = true;
-    });
-    // Filter out repositories to be hidden
-    repoNodes = repoNodes.filter((repo) => !repoToHide[repo.name]);
-    // Filter repositories that have language data and flatten the language list
+    const excludedSet = new Set(excludeRepos);
+    const repoNodes = allRepoNodes.filter((repo) => !excludedSet.has(repo.name));
     const languageStats = {};
-    let repoCount = 0;
-    repoNodes
-        .filter((node) => node.languages.edges.length > 0)
-        .forEach((repo) => {
-        repo.languages.edges.forEach((edge) => {
+    for (const repo of repoNodes) {
+        if (repo.languages.edges.length === 0) {
+            continue;
+        }
+        for (const edge of repo.languages.edges) {
             const langName = edge.node.name;
             const langSize = edge.size;
-            // Ignore language entries with size 0
             if (langSize <= 0) {
-                return;
+                continue;
             }
             if (languageStats[langName]) {
-                // Language already exists, add the size and increment count
                 languageStats[langName].size += langSize;
                 languageStats[langName].count += 1;
             }
             else {
-                // New language entry
                 languageStats[langName] = {
                     name: langName,
                     color: edge.node.color,
                     size: langSize,
-                    count: 1
+                    count: 1,
                 };
             }
-        });
-    });
-    // Apply size and count weights using github-readme-stats algorithm
+        }
+    }
+    // Apply size and count weights using github-readme-stats algorithm:
     // ranking_index = (byte_count ^ size_weight) * (repo_count ^ count_weight)
-    Object.keys(languageStats).forEach((name) => {
-        const lang = languageStats[name];
-        if (lang) {
-            lang.size =
-                Math.pow(lang.size, sizeWeight) *
-                    Math.pow(lang.count, countWeight);
-        }
-    });
-    // Filter out language entries with size 0 or close to 0 after weight calculation
     const filteredLanguageStats = {};
-    Object.keys(languageStats).forEach((name) => {
-        const lang = languageStats[name];
-        if (lang && lang.size > 0) {
-            filteredLanguageStats[name] = lang;
+    for (const [name, lang] of Object.entries(languageStats)) {
+        const weightedSize = Math.pow(lang.size, sizeWeight) * Math.pow(lang.count, countWeight);
+        if (weightedSize > 0) {
+            filteredLanguageStats[name] = {
+                ...lang,
+                size: weightedSize,
+            };
         }
-    });
+    }
     return {
+        user: userInfo ?? { login: username, name: null },
         languages: filteredLanguageStats,
-        totalRepos: repoNodes.length
+        totalRepos: repoNodes.length,
     };
 }
 
@@ -25869,6 +25876,8 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.generateLanguageStatsHTML = generateLanguageStatsHTML;
+exports.updateReadme = updateReadme;
 exports.run = run;
 const core = __importStar(__nccwpck_require__(7484));
 const fs = __importStar(__nccwpck_require__(9896));
@@ -25879,37 +25888,41 @@ const language_stats_1 = __nccwpck_require__(8867);
  */
 function loadLocalEnv() {
     const envPath = path.join(process.cwd(), '.env');
-    if (fs.existsSync(envPath)) {
-        console.log('🔧 Loading local .env file for testing...');
-        const envContent = fs.readFileSync(envPath, 'utf-8');
-        const lines = envContent.split('\n');
-        lines.forEach(line => {
-            line = line.trim();
-            if (line && !line.startsWith('#') && line.includes('=')) {
-                const [key, ...valueParts] = line.split('=');
-                const value = valueParts.join('=').trim();
-                // Set both direct env var and INPUT_ prefixed for GitHub Actions compatibility
-                const cleanKey = key.trim();
-                process.env[cleanKey] = value;
-                // Convert to GitHub Actions input format
-                if (cleanKey.startsWith('INPUT_') || cleanKey === 'PAT') {
-                    const inputKey = cleanKey.startsWith('INPUT_') ? cleanKey : `INPUT_${cleanKey.replace(/[^A-Z0-9_]/gi, '_').toUpperCase()}`;
-                    process.env[inputKey] = value;
-                }
-            }
-        });
+    if (!fs.existsSync(envPath)) {
+        return;
+    }
+    console.log('🔧 Loading local .env file for testing...');
+    const envContent = fs.readFileSync(envPath, 'utf-8');
+    const lines = envContent.split(/\r?\n/);
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#') || !line.includes('=')) {
+            continue;
+        }
+        const eqIndex = line.indexOf('=');
+        const cleanKey = line.slice(0, eqIndex).trim();
+        let value = line.slice(eqIndex + 1).trim();
+        if ((value.startsWith('"') && value.endsWith('"')) ||
+            (value.startsWith("'") && value.endsWith("'"))) {
+            value = value.slice(1, -1);
+        }
+        process.env[cleanKey] = value;
+        if (cleanKey.startsWith('INPUT_') || cleanKey === 'PAT') {
+            const inputKey = cleanKey.startsWith('INPUT_')
+                ? cleanKey
+                : `INPUT_${cleanKey.replace(/[^A-Z0-9_]/gi, '_').toUpperCase()}`;
+            process.env[inputKey] = value;
+        }
     }
 }
 /**
  * Get input value with fallback to environment variables for local testing
  */
 function getInputWithEnvFallback(name, options = {}) {
-    // Try GitHub Actions input first
     try {
         return core.getInput(name, options);
     }
-    catch (error) {
-        // Fallback to direct environment variable for local testing
+    catch {
         const envKey = name.toUpperCase().replace(/-/g, '_');
         const value = process.env[envKey] || process.env[`INPUT_${envKey}`] || '';
         if (options.required && !value) {
@@ -25919,187 +25932,102 @@ function getInputWithEnvFallback(name, options = {}) {
     }
 }
 /**
- * Generate language statistics as code block
+ * Generate language statistics as markdown code block
  */
 function generateLanguageStatsHTML(languageData, username, displayName, totalRepos) {
-    // Find the maximum width needed for percentage display (including the % symbol)
-    const maxPercentageWidth = Math.max(...languageData.map(({ percentage }) => `${percentage}%`.length));
-    // Create single column layout with aligned percentages and bars
+    const formattedPercentages = languageData.map(({ percentage }) => `${percentage.toFixed(2)}%`);
+    const maxPercentageWidth = formattedPercentages.length > 0
+        ? Math.max(...formattedPercentages.map((text) => text.length))
+        : 0;
     const barLength = 5;
-    const languageItems = languageData.map(({ language, percentage }) => {
-        const percentageText = `${percentage}%`;
-        const paddedPercentage = percentageText.padStart(maxPercentageWidth);
+    const languageItems = languageData.map(({ language, percentage }, index) => {
+        const paddedPercentage = formattedPercentages[index].padStart(maxPercentageWidth);
         const charCount = Math.max(1, Math.round((percentage / 100) * barLength));
         const bar = '='.repeat(charCount).padEnd(barLength);
         return `${paddedPercentage} ${bar} ${language}`;
     });
-    // Join with line breaks for single column display
     const statsContent = languageItems.join('\n');
-    // Generate footer content outside code block with br tags for spacing control
     const footerText = `*Based on ${totalRepos} non-forked repositories for ${displayName} (${username})<br/>Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)*`;
-    // Generate single column code block format with footer outside
-    const output = `\`\`\`
-${statsContent}
-\`\`\`
-${footerText}`;
-    return output;
+    return `\`\`\`\n${statsContent}\n\`\`\`\n${footerText}`;
 }
 /**
  * Update README.md with language statistics
  */
-async function updateReadme(readmePath, statsHTML) {
-    try {
-        // Read current README content
-        const readmeContent = fs.readFileSync(readmePath, 'utf-8');
-        // Find the markers
-        const startMarker = '<!-- simple-lang-stats -->';
-        const endMarker = '<!-- /simple-lang-stats -->';
-        const startIndex = readmeContent.indexOf(startMarker);
-        const endIndex = readmeContent.indexOf(endMarker);
-        if (startIndex === -1) {
-            throw new Error(`Start marker "${startMarker}" not found in ${readmePath}`);
-        }
-        let newContent;
-        if (endIndex === -1) {
-            // Only start marker found, insert content and end marker
-            const insertPoint = startIndex + startMarker.length;
-            newContent = readmeContent.slice(0, insertPoint) +
-                '\n' + statsHTML + '\n' + endMarker +
+function updateReadme(readmePath, statsHTML) {
+    const readmeContent = fs.readFileSync(readmePath, 'utf-8');
+    const startMarker = '<!-- simple-lang-stats -->';
+    const endMarker = '<!-- /simple-lang-stats -->';
+    const startIndex = readmeContent.indexOf(startMarker);
+    const endIndex = readmeContent.indexOf(endMarker);
+    if (startIndex === -1) {
+        throw new Error(`Start marker "${startMarker}" not found in ${readmePath}`);
+    }
+    if (endIndex !== -1 && endIndex < startIndex) {
+        throw new Error(`End marker "${endMarker}" appears before start marker "${startMarker}" in ${readmePath}`);
+    }
+    let newContent;
+    if (endIndex === -1) {
+        const insertPoint = startIndex + startMarker.length;
+        newContent =
+            readmeContent.slice(0, insertPoint) +
+                '\n' +
+                statsHTML +
+                '\n' +
+                endMarker +
                 readmeContent.slice(insertPoint);
-        }
-        else {
-            // Both markers found, replace content between them
-            newContent = readmeContent.slice(0, startIndex + startMarker.length) +
-                '\n' + statsHTML + '\n' +
+    }
+    else {
+        newContent =
+            readmeContent.slice(0, startIndex + startMarker.length) +
+                '\n' +
+                statsHTML +
+                '\n' +
                 readmeContent.slice(endIndex);
-        }
-        // Write updated content back to file
-        fs.writeFileSync(readmePath, newContent, 'utf-8');
-        console.log(`📝 Successfully updated ${readmePath} with language statistics`);
     }
-    catch (error) {
-        const errorMessage = `Failed to update README: ${error instanceof Error ? error.message : 'Unknown error'}`;
-        // Try to use GitHub Actions core, fallback to console for local testing
-        try {
-            core.setFailed(errorMessage);
-        }
-        catch (e) {
-            throw new Error(errorMessage);
-        }
-    }
+    fs.writeFileSync(readmePath, newContent, 'utf-8');
+    console.log(`📝 Successfully updated ${readmePath} with language statistics`);
 }
 /**
  * Main function
  */
 async function run() {
     try {
-        // Load .env file if it exists (for local testing)
         loadLocalEnv();
-        // Get inputs with environment variable fallback
         const githubToken = getInputWithEnvFallback('PAT', { required: true });
         const username = getInputWithEnvFallback('username', { required: true });
         const readmePath = getInputWithEnvFallback('readme-path') || 'README.md';
-        // For local testing, also try PAT directly
+        const includePrivate = getInputWithEnvFallback('include-private').toLowerCase() === 'true';
         const token = githubToken || process.env.PAT || '';
         if (!token) {
             throw new Error('GitHub token is required. Set PAT in .env file or provide PAT input.');
         }
         console.log(`🎯 Generating language statistics for user: ${username}`);
         console.log(`📄 README path: ${readmePath}`);
-        // Validate username format
-        if (!/^[a-zA-Z0-9]([a-zA-Z0-9-])*[a-zA-Z0-9]$|^[a-zA-Z0-9]$/.test(username)) {
+        if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/.test(username)) {
             throw new Error('Invalid GitHub username format');
         }
-        // Get user information
-        const userResponse = await fetch(`https://api.github.com/users/${username}`, {
-            headers: {
-                'Authorization': `token ${token}`,
-                'User-Agent': 'simple-lang-stats-action',
-                'Accept': 'application/vnd.github.v3+json'
-            }
-        });
-        if (!userResponse.ok) {
-            if (userResponse.status === 404) {
-                throw new Error(`GitHub user "${username}" not found`);
-            }
-            if (userResponse.status === 403) {
-                throw new Error('GitHub API rate limit exceeded');
-            }
-            if (userResponse.status === 401) {
-                throw new Error('GitHub API authentication failed. Please check your GitHub token');
-            }
-            throw new Error(`GitHub API error: ${userResponse.status} ${userResponse.statusText}`);
-        }
-        const user = await userResponse.json();
-        // Fetch language statistics
-        const { languages: languageStats, totalRepos } = await (0, language_stats_1.fetchTopLanguages)(username, token, [], // exclude_repo array
-        1, // size_weight
-        0 // count_weight
-        );
-        // Check if any language data was found
+        const { user, languages: languageStats, totalRepos } = await (0, language_stats_1.fetchTopLanguages)(username, token, [], 1, 0, includePrivate);
         if (Object.keys(languageStats).length === 0) {
-            throw new Error(`GitHub user "${user.name || user.login}" has no public repositories with language information`);
+            const scope = includePrivate ? '' : 'public ';
+            throw new Error(`GitHub user "${user.name || user.login}" has no ${scope}repositories with language information`);
         }
-        // Calculate total size for percentage calculation
         const totalSize = Object.values(languageStats).reduce((sum, lang) => sum + lang.size, 0);
-        // Sort languages by usage and calculate precise percentages
         const languageData = (0, language_stats_1.calculateLanguagePercentages)(languageStats, totalSize);
         const displayName = user.name || user.login;
-        // Generate language statistics HTML
         const statsHTML = generateLanguageStatsHTML(languageData, username, displayName, totalRepos);
         console.log('✅ Language statistics generated successfully');
         console.log(`📊 Found ${languageData.length} languages across ${totalRepos} repositories`);
-        // Update README file
         const fullReadmePath = path.resolve(readmePath);
-        await updateReadme(fullReadmePath, statsHTML);
-        // Set outputs (for GitHub Actions)
-        try {
-            // Use environment files instead of deprecated set-output
-            const outputs = {
-                'stats-html': statsHTML,
-                'languages-count': languageData.length,
-                'repositories-count': totalRepos
-            };
-            // Write to GitHub Actions output file if available
-            if (process.env.GITHUB_OUTPUT) {
-                const fs = __nccwpck_require__(9896);
-                const filePath = process.env.GITHUB_OUTPUT;
-                const writeOutput = (name, value) => {
-                    const stringValue = value === undefined || value === null ? '' : String(value);
-                    // If the value contains newlines, use the multiline delimiter syntax
-                    if (stringValue.includes('\n') || stringValue.includes('\r')) {
-                        // Use a reasonably-unique delimiter to avoid collisions with content
-                        const delim = `EOF_${Math.random().toString(36).slice(2)}`;
-                        fs.appendFileSync(filePath, `${name}<<${delim}\n${stringValue}\n${delim}\n`);
-                    }
-                    else {
-                        fs.appendFileSync(filePath, `${name}=${stringValue}\n`);
-                    }
-                };
-                Object.entries(outputs).forEach(([k, v]) => writeOutput(k, v));
-            }
-        }
-        catch (e) {
-            // Ignore errors if not in GitHub Actions environment
-            console.log('📤 Outputs (for GitHub Actions):');
-            console.log(`   stats-html: ${statsHTML.length} characters`);
-            console.log(`   languages-count: ${languageData.length}`);
-            console.log(`   repositories-count: ${totalRepos}`);
-        }
+        updateReadme(fullReadmePath, statsHTML);
+        core.setOutput('stats-html', statsHTML);
+        core.setOutput('languages-count', languageData.length);
+        core.setOutput('repositories-count', totalRepos);
     }
     catch (error) {
         const errorMessage = `Action failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
-        // Try to use GitHub Actions core, fallback to console for local testing
-        try {
-            core.setFailed(errorMessage);
-        }
-        catch (e) {
-            console.error(`❌ ${errorMessage}`);
-            process.exit(1);
-        }
+        core.setFailed(errorMessage);
     }
 }
-// Run the action if this is the main module
 if (require.main === require.cache[eval('__filename')]) {
     run();
 }

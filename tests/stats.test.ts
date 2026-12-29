@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  calculateLanguagePercentages,
+  fetchTopLanguages,
+  LanguageStats,
+} from '../src/language-stats';
+import { generateLanguageStatsHTML, updateReadme } from '../src/main';
+
+test('calculateLanguagePercentages sums to exactly 100% with Largest Remainder Method', () => {
+  const stats: LanguageStats = {
+    TypeScript: { name: 'TypeScript', color: '#3178c6', size: 1, count: 1 },
+    JavaScript: { name: 'JavaScript', color: '#f1e05a', size: 1, count: 1 },
+    Python: { name: 'Python', color: '#3572A5', size: 1, count: 1 },
+  };
+
+  const result = calculateLanguagePercentages(stats, 3);
+  assert.equal(result.length, 3);
+  const sum = result.reduce((acc, item) => acc + Math.round(item.percentage * 100), 0);
+  assert.equal(sum, 10000);
+  assert.deepEqual(
+    result.map((r) => r.percentage),
+    [33.34, 33.33, 33.33]
+  );
+});
+
+test('calculateLanguagePercentages handles many small languages without exceeding 100%', () => {
+  const stats: LanguageStats = {
+    Main: { name: 'Main', color: '#000', size: 99000, count: 5 },
+  };
+  for (let i = 0; i < 25; i++) {
+    stats[`Small${i}`] = { name: `Small${i}`, color: '#111', size: 40, count: 1 };
+  }
+  const totalSize = Object.values(stats).reduce((s, l) => s + l.size, 0);
+  const result = calculateLanguagePercentages(stats, totalSize);
+
+  const sumBp = result.reduce((acc, item) => acc + Math.round(item.percentage * 100), 0);
+  assert.equal(sumBp, 10000);
+});
+
+test('calculateLanguagePercentages handles empty or zero totalSize', () => {
+  assert.deepEqual(calculateLanguagePercentages({}, 0), []);
+  assert.deepEqual(
+    calculateLanguagePercentages(
+      { Go: { name: 'Go', color: '#00ADD8', size: 100, count: 1 } },
+      0
+    ),
+    []
+  );
+});
+
+test('fetchTopLanguages paginates GraphQL repositories and defaults to PUBLIC privacy', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ variables: Record<string, unknown> }> = [];
+
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    requests.push({ variables: body.variables });
+
+    const page = requests.length;
+    const payload =
+      page === 1
+        ? {
+            data: {
+              user: {
+                login: 'octocat',
+                name: 'The Octocat',
+                repositories: {
+                  pageInfo: { hasNextPage: true, endCursor: 'cursor-1' },
+                  nodes: [
+                    {
+                      name: 'repo-1',
+                      languages: {
+                        edges: [{ size: 600, node: { name: 'TypeScript', color: '#3178c6' } }],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }
+        : {
+            data: {
+              user: {
+                login: 'octocat',
+                name: 'The Octocat',
+                repositories: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      name: 'repo-2',
+                      languages: {
+                        edges: [{ size: 400, node: { name: 'Python', color: '#3572A5' } }],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          };
+
+    return new Response(JSON.stringify(payload), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const result = await fetchTopLanguages('octocat', 'fake-token');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].variables.privacy, 'PUBLIC');
+    assert.equal(requests[0].variables.after, null);
+    assert.equal(requests[1].variables.after, 'cursor-1');
+    assert.deepEqual(result.user, { login: 'octocat', name: 'The Octocat' });
+    assert.equal(result.totalRepos, 2);
+    assert.equal(result.languages.TypeScript.size, 600);
+    assert.equal(result.languages.Python.size, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetchTopLanguages throws clear error when user is null', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ data: { user: null } }), { status: 200 })) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () => fetchTopLanguages('ghost-user', 'fake-token'),
+      /GitHub user "ghost-user" not found/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('generateLanguageStatsHTML aligns decimal places and handles empty input', () => {
+  const html = generateLanguageStatsHTML(
+    [
+      { language: 'JavaScript', percentage: 37.33 },
+      { language: 'Fluent', percentage: 24.2 },
+      { language: 'HTML', percentage: 0.9 },
+    ],
+    'octocat',
+    'The Octocat',
+    10
+  );
+
+  assert.match(html, /37\.33% ==    JavaScript/);
+  assert.match(html, /24\.20% =     Fluent/);
+  assert.match(html, / 0\.90% =     HTML/);
+
+  const emptyHtml = generateLanguageStatsHTML([], 'octocat', 'The Octocat', 0);
+  assert.ok(emptyHtml.includes('```\n\n```'));
+});
+
+test('updateReadme replaces content, handles missing end marker, and rejects inverted markers', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-lang-stats-'));
+  try {
+    const readmePath = path.join(tmpDir, 'README.md');
+
+    fs.writeFileSync(
+      readmePath,
+      '# Title\n<!-- simple-lang-stats -->\nold\n<!-- /simple-lang-stats -->\nFooter\n'
+    );
+    updateReadme(readmePath, 'NEW_STATS');
+    assert.equal(
+      fs.readFileSync(readmePath, 'utf-8'),
+      '# Title\n<!-- simple-lang-stats -->\nNEW_STATS\n<!-- /simple-lang-stats -->\nFooter\n'
+    );
+
+    fs.writeFileSync(readmePath, '# Title\n<!-- simple-lang-stats -->\nFooter\n');
+    updateReadme(readmePath, 'NEW_STATS');
+    assert.equal(
+      fs.readFileSync(readmePath, 'utf-8'),
+      '# Title\n<!-- simple-lang-stats -->\nNEW_STATS\n<!-- /simple-lang-stats -->\nFooter\n'
+    );
+
+    fs.writeFileSync(
+      readmePath,
+      '# Title\n<!-- /simple-lang-stats -->\n<!-- simple-lang-stats -->\n'
+    );
+    assert.throws(
+      () => updateReadme(readmePath, 'NEW_STATS'),
+      /appears before start marker/
+    );
+
+    fs.writeFileSync(readmePath, '# Title without markers\n');
+    assert.throws(() => updateReadme(readmePath, 'NEW_STATS'), /Start marker .* not found/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
