@@ -102,42 +102,66 @@ export function generateLanguageStatsHTML(
   return `\`\`\`\n${statsContent}\n\`\`\`\n${footerText}`;
 }
 
+const START_MARKER = '<!-- simple-lang-stats -->';
+const END_MARKER = '<!-- /simple-lang-stats -->';
+
+/**
+ * Check whether README already contains generated language statistics between markers.
+ * Returns false on first-time setup (missing end marker or empty block) so initial
+ * generation is never skipped.
+ */
+export function hasExistingStats(readmePath: string): boolean {
+  if (!fs.existsSync(readmePath)) {
+    return false;
+  }
+
+  const readmeContent = fs.readFileSync(readmePath, 'utf-8');
+  const startIndex = readmeContent.indexOf(START_MARKER);
+  const endIndex = readmeContent.indexOf(END_MARKER);
+
+  if (startIndex === -1 || endIndex === -1 || endIndex < startIndex) {
+    return false;
+  }
+
+  const existingContent = readmeContent
+    .slice(startIndex + START_MARKER.length, endIndex)
+    .trim();
+  return existingContent.length > 0;
+}
+
 /**
  * Update README.md with language statistics
  */
 export function updateReadme(readmePath: string, statsHTML: string): void {
   const readmeContent = fs.readFileSync(readmePath, 'utf-8');
 
-  const startMarker = '<!-- simple-lang-stats -->';
-  const endMarker = '<!-- /simple-lang-stats -->';
-
-  const startIndex = readmeContent.indexOf(startMarker);
-  const endIndex = readmeContent.indexOf(endMarker);
+  const startIndex = readmeContent.indexOf(START_MARKER);
+  const endIndex = readmeContent.indexOf(END_MARKER);
 
   if (startIndex === -1) {
-    throw new Error(`Start marker "${startMarker}" not found in ${readmePath}`);
+    throw new Error(`Start marker "${START_MARKER}" not found in ${readmePath}`);
   }
 
   if (endIndex !== -1 && endIndex < startIndex) {
     throw new Error(
-      `End marker "${endMarker}" appears before start marker "${startMarker}" in ${readmePath}`
+      `End marker "${END_MARKER}" appears before start marker "${START_MARKER}" in ${readmePath}`
     );
   }
 
   let newContent: string;
 
   if (endIndex === -1) {
-    const insertPoint = startIndex + startMarker.length;
+    const insertPoint = startIndex + START_MARKER.length;
     newContent =
       readmeContent.slice(0, insertPoint) +
       '\n' +
       statsHTML +
       '\n' +
-      endMarker +
+      END_MARKER +
       readmeContent.slice(insertPoint);
   } else {
     newContent =
-      readmeContent.slice(0, startIndex + startMarker.length) +
+      readmeContent.slice(0, startIndex + START_MARKER.length) +
       '\n' +
       statsHTML +
       '\n' +
@@ -177,25 +201,32 @@ export async function run(): Promise<void> {
       throw new Error('Invalid GitHub username format');
     }
 
+    const fullReadmePath = path.resolve(readmePath);
     const periodRange = resolvePeriodRange(skipPeriodInput);
     if (periodRange) {
-      const activity = await hasCommitsInPeriod(
-        username,
-        periodRange.from,
-        periodRange.to,
-        token,
-        includePrivate
-      );
-      if (!activity.hasCommits) {
+      if (!hasExistingStats(fullReadmePath)) {
         console.log(
-          `⏭️ Skipping update: user "${activity.user.name || activity.user.login}" has no commits in ${periodRange.label} (${periodRange.from} to ${periodRange.to})`
+          '🆕 No existing language statistics found in README, running initial generation'
         );
-        core.setOutput('skipped', 'true');
-        return;
+      } else {
+        const activity = await hasCommitsInPeriod(
+          username,
+          periodRange.from,
+          periodRange.to,
+          token,
+          includePrivate
+        );
+        if (!activity.hasCommits) {
+          console.log(
+            `⏭️ Skipping update: user "${activity.user.name || activity.user.login}" has no commits in ${periodRange.label} (${periodRange.from} to ${periodRange.to})`
+          );
+          core.setOutput('skipped', 'true');
+          return;
+        }
+        console.log(
+          `🔎 Found ${activity.commitCount} commit(s) in ${periodRange.label}, proceeding with stats update`
+        );
       }
-      console.log(
-        `🔎 Found ${activity.commitCount} commit(s) in ${periodRange.label}, proceeding with stats update`
-      );
     }
 
     const { user, languages: languageStats, totalRepos } = await fetchTopLanguages(
@@ -234,7 +265,6 @@ export async function run(): Promise<void> {
       `📊 Found ${languageData.length} languages across ${totalRepos} repositories`
     );
 
-    const fullReadmePath = path.resolve(readmePath);
     updateReadme(fullReadmePath, statsHTML);
 
     core.setOutput('skipped', 'false');

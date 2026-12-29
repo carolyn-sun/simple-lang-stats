@@ -10,7 +10,11 @@ import {
   resolvePeriodRange,
   LanguageStats,
 } from '../src/language-stats';
-import { generateLanguageStatsHTML, updateReadme } from '../src/main';
+import {
+  generateLanguageStatsHTML,
+  hasExistingStats,
+  updateReadme,
+} from '../src/main';
 
 test('calculateLanguagePercentages sums to exactly 100% with Largest Remainder Method', () => {
   const stats: LanguageStats = {
@@ -286,5 +290,30 @@ test('hasCommitsInPeriod respects public vs private commit counts', async () => 
     assert.equal(withPrivate.commitCount, 3);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('hasExistingStats detects first-time empty markers vs populated stats', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-lang-stats-init-'));
+  try {
+    const readmePath = path.join(tmpDir, 'README.md');
+    assert.equal(hasExistingStats(readmePath), false);
+
+    fs.writeFileSync(
+      readmePath,
+      '# Profile\n<!-- simple-lang-stats -->\n\n<!-- /simple-lang-stats -->\n'
+    );
+    assert.equal(hasExistingStats(readmePath), false);
+
+    fs.writeFileSync(readmePath, '# Profile\n<!-- simple-lang-stats -->\n');
+    assert.equal(hasExistingStats(readmePath), false);
+
+    fs.writeFileSync(
+      readmePath,
+      '# Profile\n<!-- simple-lang-stats -->\n```\n100.00% ===== TypeScript\n```\n<!-- /simple-lang-stats -->\n'
+    );
+    assert.equal(hasExistingStats(readmePath), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
