@@ -4,6 +4,8 @@ import * as path from 'path';
 import {
   fetchTopLanguages,
   calculateLanguagePercentages,
+  hasCommitsInPeriod,
+  resolvePeriodRange,
   LanguagePercentage,
 } from './language-stats';
 
@@ -158,6 +160,8 @@ export async function run(): Promise<void> {
     const readmePath = getInputWithEnvFallback('readme-path') || 'README.md';
     const includePrivate =
       getInputWithEnvFallback('include-private').toLowerCase() === 'true';
+    const skipPeriodInput =
+      getInputWithEnvFallback('skip-if-no-commits') || 'month';
 
     const token = githubToken || process.env.PAT || '';
     if (!token) {
@@ -171,6 +175,27 @@ export async function run(): Promise<void> {
 
     if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/.test(username)) {
       throw new Error('Invalid GitHub username format');
+    }
+
+    const periodRange = resolvePeriodRange(skipPeriodInput);
+    if (periodRange) {
+      const activity = await hasCommitsInPeriod(
+        username,
+        periodRange.from,
+        periodRange.to,
+        token,
+        includePrivate
+      );
+      if (!activity.hasCommits) {
+        console.log(
+          `⏭️ Skipping update: user "${activity.user.name || activity.user.login}" has no commits in ${periodRange.label} (${periodRange.from} to ${periodRange.to})`
+        );
+        core.setOutput('skipped', 'true');
+        return;
+      }
+      console.log(
+        `🔎 Found ${activity.commitCount} commit(s) in ${periodRange.label}, proceeding with stats update`
+      );
     }
 
     const { user, languages: languageStats, totalRepos } = await fetchTopLanguages(
@@ -212,6 +237,7 @@ export async function run(): Promise<void> {
     const fullReadmePath = path.resolve(readmePath);
     updateReadme(fullReadmePath, statsHTML);
 
+    core.setOutput('skipped', 'false');
     core.setOutput('stats-html', statsHTML);
     core.setOutput('languages-count', languageData.length);
     core.setOutput('repositories-count', totalRepos);

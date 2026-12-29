@@ -6,6 +6,8 @@ import * as path from 'path';
 import {
   calculateLanguagePercentages,
   fetchTopLanguages,
+  hasCommitsInPeriod,
+  resolvePeriodRange,
   LanguageStats,
 } from '../src/language-stats';
 import { generateLanguageStatsHTML, updateReadme } from '../src/main';
@@ -190,5 +192,99 @@ test('updateReadme replaces content, handles missing end marker, and rejects inv
     assert.throws(() => updateReadme(readmePath, 'NEW_STATS'), /Start marker .* not found/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolvePeriodRange computes expected UTC ranges and handles disabled/invalid inputs', () => {
+  // Wednesday, 2026-12-30T01:30:00.000Z
+  const now = new Date('2026-12-30T01:30:00.000Z');
+
+  assert.equal(resolvePeriodRange('false', now), null);
+  assert.equal(resolvePeriodRange('none', now), null);
+  assert.equal(resolvePeriodRange('', now), null);
+
+  assert.deepEqual(resolvePeriodRange('day', now), {
+    from: '2026-12-30T00:00:00.000Z',
+    to: '2026-12-30T01:30:00.000Z',
+    label: 'current day',
+  });
+
+  // Monday of that ISO week is 2026-12-28
+  assert.deepEqual(resolvePeriodRange('week', now), {
+    from: '2026-12-28T00:00:00.000Z',
+    to: '2026-12-30T01:30:00.000Z',
+    label: 'current week',
+  });
+
+  assert.deepEqual(resolvePeriodRange('month', now), {
+    from: '2026-12-01T00:00:00.000Z',
+    to: '2026-12-30T01:30:00.000Z',
+    label: 'current month',
+  });
+
+  assert.deepEqual(resolvePeriodRange('year', now), {
+    from: '2026-01-01T00:00:00.000Z',
+    to: '2026-12-30T01:30:00.000Z',
+    label: 'current year',
+  });
+
+  assert.deepEqual(resolvePeriodRange('14d', now), {
+    from: '2026-12-16T01:30:00.000Z',
+    to: '2026-12-30T01:30:00.000Z',
+    label: 'last 14 days',
+  });
+
+  assert.deepEqual(resolvePeriodRange('1', now), {
+    from: '2026-12-29T01:30:00.000Z',
+    to: '2026-12-30T01:30:00.000Z',
+    label: 'last 1 day',
+  });
+
+  assert.throws(() => resolvePeriodRange('0d', now), /Must be between 1 and 365/);
+  assert.throws(() => resolvePeriodRange('400', now), /Must be between 1 and 365/);
+  assert.throws(() => resolvePeriodRange('hourly', now), /Invalid skip-if-no-commits period/);
+});
+
+test('hasCommitsInPeriod respects public vs private commit counts', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        data: {
+          user: {
+            login: 'octocat',
+            name: 'The Octocat',
+            contributionsCollection: {
+              totalCommitContributions: 0,
+              restrictedContributionsCount: 3,
+            },
+          },
+        },
+      }),
+      { status: 200 }
+    )) as typeof fetch;
+
+  try {
+    const publicOnly = await hasCommitsInPeriod(
+      'octocat',
+      '2026-12-01T00:00:00.000Z',
+      '2026-12-30T01:30:00.000Z',
+      'fake-token',
+      false
+    );
+    assert.equal(publicOnly.hasCommits, false);
+    assert.equal(publicOnly.commitCount, 0);
+
+    const withPrivate = await hasCommitsInPeriod(
+      'octocat',
+      '2026-12-01T00:00:00.000Z',
+      '2026-12-30T01:30:00.000Z',
+      'fake-token',
+      true
+    );
+    assert.equal(withPrivate.hasCommits, true);
+    assert.equal(withPrivate.commitCount, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

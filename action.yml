@@ -20,8 +20,14 @@ inputs:
     description: 'Whether to include private repositories in statistics'
     required: false
     default: 'false'
+  skip-if-no-commits:
+    description: 'Skip updating if the target user has no commits in this period (day, week, month, year, <N>d, or false to disable)'
+    required: false
+    default: 'month'
 
 outputs:
+  skipped:
+    description: 'Whether the update was skipped due to no commits in the configured period'
   stats-html:
     description: 'Generated markdown language statistics block'
   languages-count:

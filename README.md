@@ -71,6 +71,8 @@ jobs:
         with:
           PAT: ${{ secrets.PAT }}
           username: ${{ github.repository_owner }}
+          # Optional: skip update when no commits in period (day, week, month, year, 30d, or false)
+          skip-if-no-commits: month
 
       - name: Commit changes
         run: |
