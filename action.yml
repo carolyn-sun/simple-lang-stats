@@ -36,5 +36,5 @@ outputs:
     description: 'Total number of non-forked repositories analyzed'
 
 runs:
-  using: 'node20'
+  using: 'node24'
   main: 'dist/index.js'
