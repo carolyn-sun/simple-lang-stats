@@ -60,3 +60,5 @@ jobs:
           else
             echo "No changes to commit"
           fi
+          git tag -f latest
+          git push origin latest --force
