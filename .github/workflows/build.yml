@@ -4,29 +4,21 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
-    paths:
-      - 'src/**'
-      - 'package.json'
-      - 'package-lock.json'
   pull_request:
     branches: [ main ]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'package.json'
-      - 'package-lock.json'
+
+permissions:
+  contents: read
 
 concurrency:
-  group: build-and-update-stats-${{ github.ref }}
+  group: build-and-update-stats-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
+    steps: &build_steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -48,17 +40,40 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Commit and push build artifacts
+      - name: Generate language statistics
+        id: stats
+        if: github.event_name != 'workflow_dispatch'
+        uses: ./
+        with:
+          PAT: ${{ github.token }}
+          username: ${{ github.repository_owner }}
+          skip-if-no-commits: 'false'
+
+      - name: Preview language statistics
+        if: github.event_name == 'pull_request'
+        env:
+          STATS: ${{ steps.stats.outputs.stats-html }}
+        run: |
+          printf '### Language statistics preview\n\n%s\n' "$STATS" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit and push build artifacts and README
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add -A dist/
+          git add -A -- dist/ README.md
           if ! git diff --staged --quiet; then
-            git commit -m "build: update compiled files [skip ci]"
+            git commit -m "build: update compiled files and language statistics [skip ci]"
             git push
           else
             echo "No changes to commit"
           fi
           git tag -f latest
           git push origin latest --force
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps: *build_steps

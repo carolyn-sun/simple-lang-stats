@@ -3,6 +3,7 @@ export interface LanguageStat {
     color: string | null;
     size: number;
     count: number;
+    score: number;
 }
 export interface LanguageStats {
     [language: string]: LanguageStat;
@@ -50,10 +51,8 @@ export declare function hasCommitsInPeriod(username: string, from: string, to: s
  * Calculate percentages rounded to 2 decimal places using the Largest Remainder
  * Method (Hamilton method) so that non-zero entries sum to exactly 100%.
  */
-export declare function calculateLanguagePercentages(languageStats: LanguageStats, totalSize: number): LanguagePercentage[];
-/**
- * Fetch top languages using GitHub's GraphQL API with cursor pagination.
- * Algorithm based on github-readme-stats project:
- * ranking_index = (byte_count ^ size_weight) * (repo_count ^ count_weight)
- */
-export declare function fetchTopLanguages(username: string, githubToken?: string, excludeRepos?: string[], sizeWeight?: number, countWeight?: number, includePrivate?: boolean): Promise<FetchTopLanguagesResult>;
+export declare function calculateLanguagePercentages(languageStats: LanguageStats): LanguagePercentage[];
+export declare function fetchTopLanguages(username: string, githubToken?: string, { includePrivate, excludeRepos }?: {
+    includePrivate?: boolean;
+    excludeRepos?: string[];
+}): Promise<FetchTopLanguagesResult>;

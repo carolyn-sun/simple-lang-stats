@@ -3,6 +3,7 @@ export interface LanguageStat {
   color: string | null;
   size: number;
   count: number;
+  score: number;
 }
 
 export interface LanguageStats {
@@ -211,31 +212,29 @@ interface GitHubLanguageEdge {
   };
 }
 
-interface GitHubRepo {
-  name: string;
-  languages: {
-    edges: GitHubLanguageEdge[];
-  };
+interface PageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
 }
 
-interface GitHubGraphQLResponse {
-  data?: {
-    user: {
-      login: string;
-      name: string | null;
-      repositories: {
-        pageInfo: {
-          hasNextPage: boolean;
-          endCursor: string | null;
-        };
-        nodes: Array<GitHubRepo | null>;
-      };
-    } | null;
-  };
-  errors?: Array<{
-    message: string;
-    type?: string;
-  }>;
+interface LanguagePage {
+  edges: GitHubLanguageEdge[];
+  pageInfo: PageInfo;
+}
+
+interface GitHubRepo {
+  id: string;
+  name: string;
+  languages: LanguagePage;
+}
+
+interface RepositoryResponse {
+  user: (GitHubUserInfo & {
+    repositories: {
+      pageInfo: PageInfo;
+      nodes: Array<GitHubRepo | null>;
+    };
+  }) | null;
 }
 
 /**
@@ -243,27 +242,21 @@ interface GitHubGraphQLResponse {
  * Method (Hamilton method) so that non-zero entries sum to exactly 100%.
  */
 export function calculateLanguagePercentages(
-  languageStats: LanguageStats,
-  totalSize: number
+  languageStats: LanguageStats
 ): LanguagePercentage[] {
-  if (totalSize <= 0) {
-    return [];
-  }
-
   const entries = Object.entries(languageStats)
-    .filter(([, data]) => data.size > 0)
-    .sort(([, a], [, b]) => b.size - a.size);
+    .filter(([, data]) => data.score > 0)
+    .sort(([, a], [, b]) => b.score - a.score);
 
-  if (entries.length === 0) {
-    return [];
-  }
+  if (entries.length === 0) return [];
+  const totalScore = entries.reduce((sum, [, data]) => sum + data.score, 0);
 
   // Work in basis points (1% = 100 bp, 100% = 10000 bp) to avoid floating-point drift
-  const items = entries.map(([language, data], index) => {
-    const exactBp = (data.size / totalSize) * 10000;
+  const items = entries.map(([language, data]) => {
+    const exactBp = (data.score / totalScore) * 10000;
     const floorBp = Math.floor(exactBp);
     return {
-      index,
+      score: data.score,
       language,
       size: data.size,
       bp: floorBp,
@@ -276,7 +269,7 @@ export function calculateLanguagePercentages(
 
   if (remainingBp > 0) {
     const byRemainder = [...items].sort(
-      (a, b) => b.remainder - a.remainder || b.size - a.size
+      (a, b) => b.remainder - a.remainder || b.score - a.score
     );
     for (let i = 0; i < remainingBp && i < byRemainder.length; i++) {
       byRemainder[i].bp += 1;
@@ -292,18 +285,38 @@ export function calculateLanguagePercentages(
     }));
 }
 
-/**
- * Fetch top languages using GitHub's GraphQL API with cursor pagination.
- * Algorithm based on github-readme-stats project:
- * ranking_index = (byte_count ^ size_weight) * (repo_count ^ count_weight)
- */
+const languageFields = `
+  pageInfo { hasNextPage endCursor }
+  edges { size node { color name } }
+`;
+
+const nextLanguagesQuery = `
+  query moreLanguages($id: ID!, $after: String!) {
+    node(id: $id) {
+      ... on Repository {
+        languages(first: 100, after: $after, orderBy: {field: SIZE, direction: DESC}) {
+          ${languageFields}
+        }
+      }
+    }
+  }
+`;
+
+function nextCursor(page: PageInfo, previous: string | null): string | null {
+  if (!page.hasNextPage) return null;
+  if (!page.endCursor || page.endCursor === previous) {
+    throw new Error('GitHub returned an invalid pagination cursor.');
+  }
+  return page.endCursor;
+}
+
 export async function fetchTopLanguages(
   username: string,
   githubToken?: string,
-  excludeRepos: string[] = [],
-  sizeWeight: number = 1,
-  countWeight: number = 0,
-  includePrivate: boolean = false
+  { includePrivate = false, excludeRepos = [] }: {
+    includePrivate?: boolean;
+    excludeRepos?: string[];
+  } = {}
 ): Promise<FetchTopLanguagesResult> {
   const query = `
     query userInfo($login: String!, $after: String, $privacy: RepositoryPrivacy) {
@@ -322,15 +335,10 @@ export async function fetchTopLanguages(
             endCursor
           }
           nodes {
+            id
             name
-            languages(first: 10, orderBy: {field: SIZE, direction: DESC}) {
-              edges {
-                size
-                node {
-                  color
-                  name
-                }
-              }
+            languages(first: 100, orderBy: {field: SIZE, direction: DESC}) {
+              ${languageFields}
             }
           }
         }
@@ -347,20 +355,10 @@ export async function fetchTopLanguages(
     headers['Authorization'] = `token ${githubToken}`;
   }
 
-  const allRepoNodes: GitHubRepo[] = [];
-  let userInfo: GitHubUserInfo | null = null;
-  let after: string | null = null;
-  let hasNextPage = true;
-
-  while (hasNextPage) {
-    const variables: Record<string, string | null> = {
-      login: username,
-      after,
-    };
-    if (!includePrivate) {
-      variables.privacy = 'PUBLIC';
-    }
-
+  async function request<T>(
+    query: string,
+    variables: Record<string, string | null>
+  ): Promise<T> {
     const response = await fetch('https://api.github.com/graphql', {
       method: 'POST',
       headers,
@@ -383,7 +381,10 @@ export async function fetchTopLanguages(
       );
     }
 
-    const result = (await response.json()) as GitHubGraphQLResponse;
+    const result = (await response.json()) as {
+      data?: T;
+      errors?: Array<{ message: string; type?: string }>;
+    };
 
     if (result.errors && result.errors.length > 0) {
       const firstError = result.errors[0];
@@ -393,75 +394,56 @@ export async function fetchTopLanguages(
       throw new Error(firstError?.message || 'GraphQL API error');
     }
 
-    const user = result.data?.user;
-    if (!user) {
-      throw new Error(`GitHub user "${username}" not found`);
-    }
-
-    if (!userInfo) {
-      userInfo = { login: user.login, name: user.name };
-    }
-
-    const { nodes, pageInfo } = user.repositories;
-    for (const node of nodes) {
-      if (node) {
-        allRepoNodes.push(node);
-      }
-    }
-
-    hasNextPage = pageInfo.hasNextPage;
-    after = pageInfo.endCursor;
+    if (!result.data) throw new Error('GitHub returned no data.');
+    return result.data;
   }
 
-  const excludedSet = new Set(excludeRepos);
-  const repoNodes = allRepoNodes.filter((repo) => !excludedSet.has(repo.name));
+  const excluded = new Set(excludeRepos);
+  const languages: LanguageStats = {};
+  let totalRepos = 0;
+  let after: string | null = null;
+  let userInfo: GitHubUserInfo;
 
-  const languageStats: LanguageStats = {};
+  do {
+    const { user }: RepositoryResponse = await request<RepositoryResponse>(query, {
+      login: username,
+      after,
+      ...(includePrivate ? {} : { privacy: 'PUBLIC' }),
+    });
+    if (!user) throw new Error(`GitHub user "${username}" not found`);
+    userInfo = { login: user.login, name: user.name };
 
-  for (const repo of repoNodes) {
-    if (repo.languages.edges.length === 0) {
-      continue;
-    }
+    for (const repo of user.repositories.nodes) {
+      if (!repo || excluded.has(repo.name)) continue;
+      totalRepos++;
 
-    for (const edge of repo.languages.edges) {
-      const langName = edge.node.name;
-      const langSize = edge.size;
-
-      if (langSize <= 0) {
-        continue;
+      // All pages of a repository must share the same denominator.
+      const edges = repo.languages.edges;
+      let cursor = nextCursor(repo.languages.pageInfo, null);
+      while (cursor) {
+        const { node } = await request<{ node: { languages: LanguagePage } | null }>(
+          nextLanguagesQuery, { id: repo.id, after: cursor }
+        );
+        if (!node) throw new Error('Cannot load remaining repository languages.');
+        edges.push(...node.languages.edges);
+        cursor = nextCursor(node.languages.pageInfo, cursor);
       }
 
-      if (languageStats[langName]) {
-        languageStats[langName].size += langSize;
-        languageStats[langName].count += 1;
-      } else {
-        languageStats[langName] = {
-          name: langName,
-          color: edge.node.color,
-          size: langSize,
-          count: 1,
+      const bytes = edges.reduce((sum, edge) => sum + Math.max(0, edge.size), 0);
+      if (!bytes) continue;
+      const divisor = Math.sqrt(bytes);
+      for (const { node, size } of edges) {
+        if (size <= 0) continue;
+        const stat = languages[node.name] ??= {
+          name: node.name, color: node.color, size: 0, count: 0, score: 0,
         };
+        stat.size += size;
+        stat.count++;
+        stat.score += size / divisor;
       }
     }
-  }
+    after = nextCursor(user.repositories.pageInfo, after);
+  } while (after);
 
-  // Apply size and count weights using github-readme-stats algorithm:
-  // ranking_index = (byte_count ^ size_weight) * (repo_count ^ count_weight)
-  const filteredLanguageStats: LanguageStats = {};
-  for (const [name, lang] of Object.entries(languageStats)) {
-    const weightedSize =
-      Math.pow(lang.size, sizeWeight) * Math.pow(lang.count, countWeight);
-    if (weightedSize > 0) {
-      filteredLanguageStats[name] = {
-        ...lang,
-        size: weightedSize,
-      };
-    }
-  }
-
-  return {
-    user: userInfo ?? { login: username, name: null },
-    languages: filteredLanguageStats,
-    totalRepos: repoNodes.length,
-  };
+  return { user: userInfo, languages, totalRepos };
 }

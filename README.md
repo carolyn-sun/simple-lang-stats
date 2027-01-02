@@ -26,13 +26,14 @@ Enjoy simplicity. A GitHub Action that automatically generates and updates langu
  0.01% =     Batchfile
 ```
 
-_Based on 20 non-forked repositories for Carolyn Sun (carolyn-sun)<br/>Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)_
+> Based on 20 non-forked repositories for Carolyn Sun (carolyn-sun)<br/>
+> Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)
 
 <!-- /simple-lang-stats -->
 
 ## Usage
 
-Set a `PAT` secret in your repository settings in case you reach the API rate limit. `Repo` scope is sufficient.
+Set a `PAT` secret in your repository settings with read access to the repositories you want to include.
 
 Add this marker to your README.md where you want the language statistics to appear:
 
@@ -82,3 +83,37 @@ jobs:
           git diff --staged --quiet || git commit -m "chore(stats): update language statistics"
           git push
 ```
+
+## How language shares are calculated
+
+The action uses GitHub's language statistics for non-forked repositories owned by the selected user. Public repositories are included by default. Set `include-private: true` to include private repositories the token can read. The percentages describe repository contents, including other contributors' code. They do not measure personal coding time or recent commits.
+
+Let $b_{r,l}$ be the number of bytes of language $l$ in repository $r$, and let $B_r = \sum_l b_{r,l}$ be the total bytes GitHub reports across all languages in that repository. Repositories with no reported bytes contribute no score.
+
+### Balanced scoring
+
+Each repository contributes its language proportions weighted by the square root of its size. A repository with 100 times as many bytes has 10 times the influence. This reduces the influence of large projects while preserving each project's language mix.
+
+$$
+S_l = \sum_{r:B_r>0} \frac{b_{r,l}}{B_r}\sqrt{B_r}
+    = \sum_{r:B_r>0} \frac{b_{r,l}}{\sqrt{B_r}}
+$$
+
+### Percentages
+
+Each language's share is its score divided by the sum of all scores.
+
+$$
+P_l = 100 \times \frac{S_l}{\sum_k S_k}
+$$
+
+The largest remainder method distributes hundredths of a percentage point so the displayed shares add up to 100.00%. Languages that round to 0.00% are hidden.
+
+For example, one repository contains 80 KB of Go and 20 KB of Rust. A second contains 49 KB of Rust. Go scores $80/\sqrt{100}=8$ and Rust scores $20/\sqrt{100}+49/\sqrt{49}=9$ using KB throughout.
+
+| Language | Score | Share |
+| --- | ---: | ---: |
+| Go | 8 | 47.06% |
+| Rust | 9 | 52.94% |
+
+The `skip-if-no-commits` input only controls when the action refreshes the README. Set it to `'false'` to force a refresh.
