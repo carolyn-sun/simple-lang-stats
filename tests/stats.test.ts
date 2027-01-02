@@ -202,13 +202,15 @@ test('generateLanguageStatsHTML aligns decimal places and handles empty input', 
   assert.match(html, / 0\.90% =     HTML/);
 
   assert.ok(html.startsWith('```\n'));
-  assert.equal(html.split('```\n\n')[1], [
-    '> Based on 10 non-forked repositories for The Octocat (octocat)<br/>',
-    '> Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)',
+  assert.equal(html.split('```').length, 3);
+  assert.equal(html.split('\n\n')[1], [
+    '> Based on 10 non-forked repositories for The Octocat (octocat)',
+    '> Powered by carolyn-sun/simple-lang-stats',
+    '```',
   ].join('\n'));
 
   const emptyHtml = generateLanguageStatsHTML([], 'octocat', 'The Octocat', 0);
-  assert.ok(emptyHtml.includes('```\n\n```'));
+  assert.ok(emptyHtml.includes('> Based on 0 non-forked repositories'));
 });
 
 test('updateReadme replaces content, handles missing end marker, and rejects inverted markers', () => {
