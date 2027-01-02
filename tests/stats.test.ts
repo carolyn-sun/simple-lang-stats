@@ -18,12 +18,12 @@ import {
 
 test('calculateLanguagePercentages sums to exactly 100% with Largest Remainder Method', () => {
   const stats: LanguageStats = {
-    TypeScript: { name: 'TypeScript', color: '#3178c6', size: 1, count: 1 },
-    JavaScript: { name: 'JavaScript', color: '#f1e05a', size: 1, count: 1 },
-    Python: { name: 'Python', color: '#3572A5', size: 1, count: 1 },
+    TypeScript: { name: 'TypeScript', color: '#3178c6', size: 1, score: 1, count: 1 },
+    JavaScript: { name: 'JavaScript', color: '#f1e05a', size: 1, score: 1, count: 1 },
+    Python: { name: 'Python', color: '#3572A5', size: 1, score: 1, count: 1 },
   };
 
-  const result = calculateLanguagePercentages(stats, 3);
+  const result = calculateLanguagePercentages(stats);
   assert.equal(result.length, 3);
   const sum = result.reduce((acc, item) => acc + Math.round(item.percentage * 100), 0);
   assert.equal(sum, 10000);
@@ -35,27 +35,66 @@ test('calculateLanguagePercentages sums to exactly 100% with Largest Remainder M
 
 test('calculateLanguagePercentages handles many small languages without exceeding 100%', () => {
   const stats: LanguageStats = {
-    Main: { name: 'Main', color: '#000', size: 99000, count: 5 },
+    Main: { name: 'Main', color: '#000', size: 99000, score: 99000, count: 5 },
   };
   for (let i = 0; i < 25; i++) {
-    stats[`Small${i}`] = { name: `Small${i}`, color: '#111', size: 40, count: 1 };
+    stats[`Small${i}`] = { name: `Small${i}`, color: '#111', size: 40, score: 40, count: 1 };
   }
-  const totalSize = Object.values(stats).reduce((s, l) => s + l.size, 0);
-  const result = calculateLanguagePercentages(stats, totalSize);
+  const result = calculateLanguagePercentages(stats);
 
   const sumBp = result.reduce((acc, item) => acc + Math.round(item.percentage * 100), 0);
   assert.equal(sumBp, 10000);
 });
 
-test('calculateLanguagePercentages handles empty or zero totalSize', () => {
-  assert.deepEqual(calculateLanguagePercentages({}, 0), []);
-  assert.deepEqual(
-    calculateLanguagePercentages(
-      { Go: { name: 'Go', color: '#00ADD8', size: 100, count: 1 } },
-      0
-    ),
-    []
-  );
+test('calculateLanguagePercentages handles empty or zero scores', () => {
+  assert.deepEqual(calculateLanguagePercentages({}), []);
+  assert.deepEqual(calculateLanguagePercentages({
+    Go: { name: 'Go', color: null, size: 0, score: 0, count: 0 },
+  }), []);
+});
+
+test('balanced uses the full repository size across language pages', async (t) => {
+  const edge = (name: string, size: number) => ({ node: { name, color: null }, size });
+  const end = { hasNextPage: false, endCursor: null };
+  const pages = [
+    { user: { login: 'octocat', name: null, repositories: {
+      pageInfo: end,
+      nodes: [
+        { id: 'large', name: 'large', languages: {
+          edges: [edge('Go', 80)],
+          pageInfo: { hasNextPage: true, endCursor: 'more' },
+        } },
+        { id: 'small', name: 'small', languages: {
+          edges: [edge('Rust', 49)], pageInfo: end,
+        } },
+        { id: 'empty', name: 'empty', languages: { edges: [], pageInfo: end } },
+      ],
+    } } },
+    { node: { languages: { edges: [edge('Rust', 20)], pageInfo: end } } },
+  ];
+  const mock = t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+    const { query, variables } = JSON.parse(String(init.body));
+    assert.match(query, /languages\(first: 100/);
+    if (pages.length === 1) {
+      assert.deepEqual(variables, { id: 'large', after: 'more' });
+    } else {
+      assert.equal(variables.privacy, undefined);
+    }
+    return Response.json({ data: pages.shift() });
+  });
+  const { languages, totalRepos } = await fetchTopLanguages('octocat', 'token', {
+    includePrivate: true,
+  });
+  assert.equal(mock.mock.callCount(), 2);
+  assert.equal(totalRepos, 3);
+  assert.equal(languages.Go.score, 8);
+  assert.equal(languages.Rust.score, 9);
+  assert.equal(languages.Rust.size, 69);
+  assert.equal(languages.Rust.count, 2);
+  assert.deepEqual(calculateLanguagePercentages(languages), [
+    { language: 'Rust', size: 69, percentage: 52.94 },
+    { language: 'Go', size: 80, percentage: 47.06 },
+  ]);
 });
 
 test('fetchTopLanguages paginates GraphQL repositories and defaults to PUBLIC privacy', async () => {
@@ -80,6 +119,7 @@ test('fetchTopLanguages paginates GraphQL repositories and defaults to PUBLIC pr
                     {
                       name: 'repo-1',
                       languages: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
                         edges: [{ size: 600, node: { name: 'TypeScript', color: '#3178c6' } }],
                       },
                     },
@@ -99,6 +139,7 @@ test('fetchTopLanguages paginates GraphQL repositories and defaults to PUBLIC pr
                     {
                       name: 'repo-2',
                       languages: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
                         edges: [{ size: 400, node: { name: 'Python', color: '#3572A5' } }],
                       },
                     },
@@ -121,6 +162,9 @@ test('fetchTopLanguages paginates GraphQL repositories and defaults to PUBLIC pr
     assert.equal(result.totalRepos, 2);
     assert.equal(result.languages.TypeScript.size, 600);
     assert.equal(result.languages.Python.size, 400);
+    assert.equal(result.languages.Python.score, 20);
+    assert.deepEqual(calculateLanguagePercentages(result.languages).map(l => l.percentage),
+      [55.05, 44.95]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -156,6 +200,12 @@ test('generateLanguageStatsHTML aligns decimal places and handles empty input', 
   assert.match(html, /37\.33% ==    JavaScript/);
   assert.match(html, /24\.20% =     Fluent/);
   assert.match(html, / 0\.90% =     HTML/);
+
+  assert.ok(html.startsWith('```\n'));
+  assert.equal(html.split('```\n\n')[1], [
+    '> Based on 10 non-forked repositories for The Octocat (octocat)<br/>',
+    '> Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)',
+  ].join('\n'));
 
   const emptyHtml = generateLanguageStatsHTML([], 'octocat', 'The Octocat', 0);
   assert.ok(emptyHtml.includes('```\n\n```'));

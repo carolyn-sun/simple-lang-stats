@@ -97,9 +97,9 @@ export function generateLanguageStatsHTML(
   });
 
   const statsContent = languageItems.join('\n');
-  const footerText = `*Based on ${totalRepos} non-forked repositories for ${displayName} (${username})<br/>Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)*`;
+  const footerText = `> Based on ${totalRepos} non-forked repositories for ${displayName} (${username})<br/>\n> Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)`;
 
-  return `\`\`\`\n${statsContent}\n\`\`\`\n${footerText}`;
+  return `\`\`\`\n${statsContent}\n\`\`\`\n\n${footerText}`;
 }
 
 const START_MARKER = '<!-- simple-lang-stats -->';
@@ -232,10 +232,7 @@ export async function run(): Promise<void> {
     const { user, languages: languageStats, totalRepos } = await fetchTopLanguages(
       username,
       token,
-      [],
-      1,
-      0,
-      includePrivate
+      { includePrivate }
     );
 
     if (Object.keys(languageStats).length === 0) {
@@ -245,12 +242,7 @@ export async function run(): Promise<void> {
       );
     }
 
-    const totalSize = Object.values(languageStats).reduce(
-      (sum, lang) => sum + lang.size,
-      0
-    );
-
-    const languageData = calculateLanguagePercentages(languageStats, totalSize);
+    const languageData = calculateLanguagePercentages(languageStats);
     const displayName = user.name || user.login;
 
     const statsHTML = generateLanguageStatsHTML(
