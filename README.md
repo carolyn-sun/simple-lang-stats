@@ -3,32 +3,20 @@
 Enjoy simplicity. A GitHub Action that automatically generates and updates language statistics in your README profile.
 
 <!-- simple-lang-stats -->
-
 ```
-37.33% ==    JavaScript
- 24.2% =     Fluent
-14.12% =     TypeScript
- 7.76% =     Python
-  6.1% =     TeX
- 3.62% =     Astro
- 2.34% =     CSS
- 1.48% =     MDX
- 1.36% =     BibTeX Style
-  0.9% =     HTML
- 0.24% =     Julia
- 0.19% =     Shell
- 0.13% =     HCL
- 0.09% =     Typst
- 0.05% =     XSLT
- 0.04% =     Ruby
- 0.03% =     PowerShell
- 0.01% =     Perl
- 0.01% =     Batchfile
+58.33% ===   TypeScript
+15.17% =     Astro
+12.63% =     Python
+ 4.29% =     Julia
+ 3.64% =     JavaScript
+ 3.02% =     HTML
+ 1.93% =     CSS
+ 0.93% =     Shell
+ 0.06% =     Dockerfile
 ```
 
-> Based on 20 non-forked repositories for Carolyn Sun (carolyn-sun)<br/>
+> Based on 8 non-forked repositories for Carolyn Sun (carolyn-sun)<br/>
 > Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)
-
 <!-- /simple-lang-stats -->
 
 ## Usage
