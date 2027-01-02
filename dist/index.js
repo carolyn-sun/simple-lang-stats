@@ -26055,8 +26055,8 @@ function generateLanguageStatsHTML(languageData, username, displayName, totalRep
         return `${paddedPercentage} ${bar} ${language}`;
     });
     const statsContent = languageItems.join('\n');
-    const footerText = `> Based on ${totalRepos} non-forked repositories for ${displayName} (${username})<br/>\n> Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)`;
-    return `\`\`\`\n${statsContent}\n\`\`\`\n\n${footerText}`;
+    const footerText = `> Based on ${totalRepos} non-forked repositories for ${displayName} (${username})\n> Powered by carolyn-sun/simple-lang-stats`;
+    return `\`\`\`\n${statsContent}\n\n${footerText}\n\`\`\``;
 }
 const START_MARKER = '<!-- simple-lang-stats -->';
 const END_MARKER = '<!-- /simple-lang-stats -->';

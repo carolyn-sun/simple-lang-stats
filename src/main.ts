@@ -97,9 +97,9 @@ export function generateLanguageStatsHTML(
   });
 
   const statsContent = languageItems.join('\n');
-  const footerText = `> Based on ${totalRepos} non-forked repositories for ${displayName} (${username})<br/>\n> Powered by [carolyn-sun/simple-lang-stats](https://github.com/carolyn-sun/simple-lang-stats)`;
+  const footerText = `> Based on ${totalRepos} non-forked repositories for ${displayName} (${username})\n> Powered by carolyn-sun/simple-lang-stats`;
 
-  return `\`\`\`\n${statsContent}\n\`\`\`\n\n${footerText}`;
+  return `\`\`\`\n${statsContent}\n\n${footerText}\n\`\`\``;
 }
 
 const START_MARKER = '<!-- simple-lang-stats -->';
